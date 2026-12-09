@@ -6,16 +6,17 @@ function route(path,q){const league=Number(q.get('league'));const id=Number(q.ge
 import {espn,news} from './feeds.js';
 import {backup} from '../public/verified-data.js';
 import {squadBackup} from '../public/squad-data.js';
-import {enrichSquad} from './squad-photos.js';
+import {enrichSquad,officialPortrait} from './squad-photos.js';
 const handler={async fetch(req,env,ctx){
 const u=new URL(req.url);if(!u.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
 if(req.method!=='GET')return json({error:'Mètode no permès'},405);
+if(u.pathname==='/api/player-photo'){const n=Number(u.searchParams.get('id'));if(!Number.isInteger(n)||n<1||n>29)return json({error:'Jugador no vàlid'},400);const key=new Request(new URL('/__barca_portrait/'+n,u.origin));const cache=globalThis.caches?.default;try{const hit=cache&&await cache.match(key);if(hit)return hit;const photo=await officialPortrait(n);if(!photo)return json({error:'Retrat no disponible'},404);const out=new Response(null,{status:302,headers:{Location:photo,'Cache-Control':'public,max-age=86400'}});if(cache)ctx.waitUntil(cache.put(key,out.clone()).catch(()=>{}));return out}catch{return json({error:'Retrat no disponible'},404)}}
 if(u.pathname==='/api/status')return json({configured:true,primary:env.FOOTBALL_API_KEY?'API-Football':'ESPN',secondary:'ESPN',premiumConfigured:!!env.FOOTBALL_API_KEY,season:season()});
 const fallback=u.pathname==='/api/squad'?squadBackup():backup(u.pathname,u.searchParams);if(u.pathname==='/api/match'&&fallback)return Response.json(fallback);
 const isNews=['/api/news','/api/rumours'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
 if(!isNews&&!r)return json({error:'Consulta no vàlida'},400);
 const ttl=isNews?900:r[2],q=new URLSearchParams(u.searchParams);q.sort();
-const key=new Request(new URL('/__barca_world_cache_v5'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
+const key=new Request(new URL('/__barca_world_cache_v6'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
 try{const hit=cache&&await cache.match(key);if(hit)return hit}catch{}
 let data,source;
 try{
