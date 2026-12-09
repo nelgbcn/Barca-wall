@@ -16,7 +16,7 @@ const fallback=u.pathname==='/api/squad'?squadBackup():backup(u.pathname,u.searc
 const isNews=['/api/news','/api/rumours'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
 if(!isNews&&!r)return json({error:'Consulta no vàlida'},400);
 const ttl=isNews?900:r[2],q=new URLSearchParams(u.searchParams);q.sort();
-const key=new Request(new URL('/__barca_world_cache_v6'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
+const key=new Request(new URL('/__barca_world_cache_v7'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
 try{const hit=cache&&await cache.match(key);if(hit)return hit}catch{}
 let data,source;
 try{
