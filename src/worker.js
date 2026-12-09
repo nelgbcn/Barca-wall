@@ -3,5 +3,28 @@ const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control
 const leagueIds=[140,2,143];
 const season=()=>{const d=new Date();return d.getUTCMonth()<6?d.getUTCFullYear()-1:d.getUTCFullYear()};
 function route(path,q){const league=Number(q.get('league'));const id=Number(q.get('id'));const valid=Number.isSafeInteger(id)&&id>0;const from=q.get('from'),to=q.get('to');const dateOK=x=>/^\d{4}-\d{2}-\d{2}$/.test(x||'');const s=season();switch(path){case '/api/fixtures':return ['fixtures',{team:529,season:s},900];case '/api/standings':if([140,2].includes(league))return ['standings',{league,season:s},1800];break;case '/api/round':if(leagueIds.includes(league)&&dateOK(from)&&dateOK(to)&&(Date.parse(to)-Date.parse(from))/86400000>=0&&(Date.parse(to)-Date.parse(from))/86400000<=7)return ['fixtures',{league,season:s,from,to,timezone:'Europe/Madrid'},180];break;case '/api/cup':return ['fixtures',{league:143,season:s,team:529},900];case '/api/squad':return ['players/squads',{team:529},3600];case '/api/injuries':if(valid)return ['injuries',{fixture:id,team:529},900];break;case '/api/match':if(valid)return ['fixtures',{id},120];break;case '/api/transfers':return ['transfers',{team:529},3600];}return null}
-const handler={async fetch(req,env,ctx){const u=new URL(req.url);if(!u.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);if(req.method!=='GET')return json({error:'Mètode no permès'},405);if(u.pathname==='/api/status')return json({configured:!!env.FOOTBALL_API_KEY,season:season()});const r=route(u.pathname,u.searchParams);if(!r)return json({error:'Consulta no vàlida'},400);if(!env.FOOTBALL_API_KEY)return json({error:'Font esportiva no connectada. Configura FOOTBALL_API_KEY al Worker.'},503);const [endpoint,params,ttl]=r;const upstream=new URL(endpoint,base);Object.entries(params).forEach(([k,v])=>upstream.searchParams.set(k,v));const ck=new Request(new URL('/__football_cache/'+upstream.pathname+'?'+upstream.searchParams.toString(),u.origin));const cache=globalThis.caches?.default;const hit=cache&&await cache.match(ck);if(hit)return hit;try{const res=await fetch(upstream,{headers:{'x-apisports-key':env.FOOTBALL_API_KEY},signal:AbortSignal.timeout(12000)});const d=await res.json();if(!res.ok||Object.keys(d.errors||{}).length)return json({error:'El proveïdor no ha retornat dades. Revisa la cobertura, la quota o el token.'},502);const out=Response.json({data:d.response||[],updatedAt:new Date().toISOString(),source:'API-Football'},{headers:{'Cache-Control':`public, max-age=${ttl}`}});if(cache)ctx.waitUntil(cache.put(ck,out.clone()));return out}catch{return json({error:'No es pot contactar amb la font esportiva.'},502)}}};
+import {espn,news} from './feeds.js';
+const handler={async fetch(req,env,ctx){
+const u=new URL(req.url);if(!u.pathname.startsWith('/api/'))return env.ASSETS.fetch(req);
+if(req.method!=='GET')return json({error:'Mètode no permès'},405);
+if(u.pathname==='/api/status')return json({configured:true,primary:env.FOOTBALL_API_KEY?'API-Football':'ESPN',secondary:'ESPN',premiumConfigured:!!env.FOOTBALL_API_KEY,season:season()});
+const isNews=['/api/news','/api/rumours'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
+if(!isNews&&!r)return json({error:'Consulta no vàlida'},400);
+const ttl=isNews?900:r[2],q=new URLSearchParams(u.searchParams);q.sort();
+const key=new Request(new URL('/__barca_world_cache_v3'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
+try{const hit=cache&&await cache.match(key);if(hit)return hit}catch{}
+let data,source;
+try{
+if(isNews){data=await news(u.pathname.slice(5));source='RSS de mitjans i Google News'}
+else{
+const [endpoint,params]=r;
+if(env.FOOTBALL_API_KEY&&Number(q.get('id')||0)<1000000000){try{
+const upstream=new URL(endpoint,base);Object.entries(params).forEach(([k,v])=>upstream.searchParams.set(k,v));const res=await fetch(upstream,{headers:{'x-apisports-key':env.FOOTBALL_API_KEY},signal:AbortSignal.timeout(10000)});const d=await res.json();if(!res.ok||Object.keys(d.errors||{}).length||!Array.isArray(d.response))throw Error('API-Football no disponible');data=d.response;source='API-Football'
+}catch{}}
+if(!data){data=await espn(u.pathname,q,season());source='ESPN · font pública no oficial'}
+}
+const out=Response.json({data,source,updatedAt:new Date().toISOString()},{headers:{'Cache-Control':'public, max-age='+ttl}});
+if(cache)ctx.waitUntil(cache.put(key,out.clone()).catch(()=>{}));return out
+}catch(e){return json({error:e.message||'La font de dades no està disponible. Torna-ho a provar.'},502)}
+}};
 export default handler;
