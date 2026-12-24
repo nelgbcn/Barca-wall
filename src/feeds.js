@@ -28,8 +28,37 @@ const market=/(?:fichaj|fitxatg|traspas|transfer|mercat|mercado|renovaci|renovac
 const otherSport=/(?:baloncesto|bàsquet|basket|balonmano|handbol|femenin[oa]|femení|futsal|fútbol sala|futbol sala|hockey|hoquei)/i;
 const publisher=u=>{try{const x=new URL(u);return x.protocol==='https:'&&/(^|\.)(sport\.es|mundodeportivo\.com|lesportiudecatalunya\.cat|marca\.com|as\.com|fcbarcelonanoticias\.com|fcbarcelona\.cat|fcbarcelona\.com|theguardian\.com)$/.test(x.hostname)}catch{return false}};
 async function preview(x){if(x.image||!publisher(x.link))return x;try{const r=await fetch(x.link,{signal:AbortSignal.timeout(3000),redirect:'manual',headers:{Accept:'text/html'}});if(!r.ok||!r.headers.get('content-type')?.includes('text/html'))return x;let image='';const reader=r.body?.getReader();if(!reader)return x;let html='';const decoder=new TextDecoder();while(html.length<180000&&!html.includes('</head>')){const {value,done}=await reader.read();if(done)break;html+=decoder.decode(value,{stream:true})}reader.cancel().catch(()=>{});for(const m of html.matchAll(/<meta\b[^>]*>/gi)){const t=m[0];if(['og:image','og:image:secure_url','twitter:image'].includes(attr(t,'property')||attr(t,'name'))){image=imageURL(attr(t,'content'));if(image)break}}return {...x,image}}catch{return x}}
+
+async function pageHTML(u,ms=6500){const r=await fetch(u,{signal:AbortSignal.timeout(ms),headers:{Accept:'text/html','Accept-Language':'ca,es;q=0.9,en;q=0.8'}});if(!r.ok)throw Error('HTTP '+r.status);return r.text()}
+function extractClubNews(html,now=Date.now()){
+ const out=[],seen=new Set(),base='https://www.fcbarcelona.cat';
+ for(const m of html.matchAll(/<a\b[^>]*href="([^"]*\/futbol\/primer-equip\/noticies\/\d+\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)){
+ const link=new URL(m[1],base).href;if(seen.has(link))continue;
+ const block=m[2],title=clean(block.match(/<(?:div|span)[^>]*class="(?:thumbnail__title|news-hero__title)"[^>]*>([\s\S]*?)<\//i)?.[1]);
+ const img=block.match(/<img\b[^>]*>/i)?.[0],image=imageURL(attr(img||'','data-image-src')||attr(img||'','src'));
+ const rel=block.match(/\bFa\s+(\d+)\s*(min|h|d)/i),absolute=block.match(/\b(\d{1,2})\s+de\s+(gen|feb|mar|abr|mai|jun|jul|ago|set|oct|nov|des)\./i);
+ let date;if(rel)date=new Date(now-Number(rel[1])*({min:60000,h:3600000,d:86400000})[rel[2]]).toISOString();
+ else if(absolute){const n=['gen','feb','mar','abr','mai','jun','jul','ago','set','oct','nov','des'].indexOf(absolute[2].toLowerCase());const d=new Date(now);const y=d.getUTCFullYear()-(n>d.getUTCMonth()?1:0);date=new Date(Date.UTC(y,n,Number(absolute[1]),12)).toISOString()}
+ if(title&&date&&image){seen.add(link);out.push({title,link,date,source:'FC Barcelona',image,official:true})}
+ }return out;
+}
+async function clubNews(){return extractClubNews(await pageHTML('https://www.fcbarcelona.cat/ca/futbol/primer-equip/noticies'))}
+function galleryLink(html){return [...html.matchAll(/href="(https:\/\/www\.mundodeportivo\.com\/vaya-mundo\/[^"]+portadas[^"]+galeria[^"]+\.html)"/gi)].map(x=>x[1])[0]}
+function extractCovers(html,link,date){
+ const rows=[],seen=new Set();
+ for(const m of html.matchAll(/<img\b[^>]*>/gi)){
+ const t=m[0],title=attr(t,'data-caption')||attr(t,'alt'),image=imageURL(attr(t,'data-full-src'));if(!image||!/^Portada /i.test(title))continue;const key=title.toLowerCase();if(seen.has(key))continue;seen.add(key);rows.push({title,image,link,date,source:'Mundo Deportivo · galeria de portades'})
+ }return rows;
+}
+async function covers(){
+ for(let offset=0;offset<4;offset++){const d=new Date(Date.now()-offset*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'});try{
+ const index=await pageHTML('https://www.mundodeportivo.com/temas/noticias/'+d,4500),link=galleryLink(index);if(!link)continue;const result=extractCovers(await pageHTML(link,4500),link,d);if(result.length)return result;
+ }catch{}}
+ throw Error('Cap portada recent disponible a la font original');
+}
+
 const feeds=[['https://www.mundodeportivo.com/feed/rss/futbol','Mundo Deportivo'],['https://www.sport.es/es/rss/last-news/news.xml','SPORT'],['https://www.theguardian.com/football/barcelona/rss','The Guardian']];
-async function news(kind){const rumor=kind==='rumours',q=rumor?'("FC Barcelona" OR Barça) (fichajes OR fitxatges OR traspaso OR renovación OR rumores) when:3d':'("FC Barcelona" OR Barça) (fútbol OR futbol OR Champions OR Liga) when:3d';const data=(await all([...feeds.map(([u,n])=>rss(u,n)),rss(google(q),'Google News')])).flat(),now=Date.now(),seen=new Set();const sorted=data.filter(x=>(club.test(x.title)||/theguardian\.com\/football\/barcelona/.test(x.link))&&!otherSport.test(x.title)&&(!rumor||market.test(x.title))&&Date.parse(x.date)<=now+3600000&&now-Date.parse(x.date)<72*3600000).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const selected=sorted.sort((a,b)=>Number(!!b.image)-Number(!!a.image)||Date.parse(b.date)-Date.parse(a.date)).filter(x=>{const k=x.title.toLowerCase().replace(/[^a-zà-ÿ0-9 ]/g,'').split(' ').filter(Boolean).slice(0,10).join(' ');if(seen.has(k))return false;seen.add(k);return true}).slice(0,rumor?12:18);const candidates=selected.filter(x=>!x.image&&publisher(x.link)).slice(0,5);const enriched=await Promise.all(candidates.map(preview));const map=new Map(enriched.map(x=>[x.link,x]));return selected.map(x=>({...map.get(x.link)||x,kind:rumor?'Rumor · no confirmat':'Actualitat'})).sort((a,b)=>Number(!!b.image)-Number(!!a.image)||Date.parse(b.date)-Date.parse(a.date))}
+async function news(kind){const rumor=kind==='rumours',q=rumor?'("FC Barcelona" OR Barça) (fichajes OR fitxatges OR traspaso OR renovación OR rumores) when:3d':'("FC Barcelona" OR Barça) (fútbol OR futbol OR Champions OR Liga) when:3d';const data=(await all([...feeds.map(([u,n])=>rss(u,n)),rss(google(q),'Google News'),...(rumor?[]:[clubNews()])])).flat(),now=Date.now(),seen=new Set();const sorted=data.filter(x=>(x.official||club.test(x.title)||/theguardian\.com\/football\/barcelona/.test(x.link))&&!otherSport.test(x.title)&&(!rumor||market.test(x.title))&&Date.parse(x.date)<=now+3600000&&now-Date.parse(x.date)<72*3600000).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const selected=sorted.sort((a,b)=>Number(!!b.image)-Number(!!a.image)||Date.parse(b.date)-Date.parse(a.date)).filter(x=>{const k=x.title.toLowerCase().replace(/[^a-zà-ÿ0-9 ]/g,'').split(' ').filter(Boolean).slice(0,10).join(' ');if(seen.has(k))return false;seen.add(k);return true}).slice(0,rumor?12:18);const candidates=selected.filter(x=>!x.image&&publisher(x.link)).slice(0,5);const enriched=await Promise.all(candidates.map(preview));const map=new Map(enriched.map(x=>[x.link,x]));return selected.map(x=>({...map.get(x.link)||x,kind:rumor?'Rumor · no confirmat':'Actualitat'})).sort((a,b)=>Number(!!b.image)-Number(!!a.image)||Date.parse(b.date)-Date.parse(a.date))}
 
 const clubBase='https://www.fcbarcelona.com/en/football/first-team/';
 const day=x=>new Date(x.fixture.date).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'});
@@ -78,4 +107,4 @@ async function officialMatch(id,season,saved){
  }catch{}return [found];
 }
 
-export {espn,news,fixtureFeed,officialMatch,mergeFixtures};
+export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink};

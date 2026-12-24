@@ -3,7 +3,7 @@ const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control
 const leagueIds=[140,2,143,556,902,903];
 const season=()=>{const d=new Date();return d.getUTCMonth()<6?d.getUTCFullYear()-1:d.getUTCFullYear()};
 function route(path,q){const league=Number(q.get('league'));const id=Number(q.get('id'));const valid=Number.isSafeInteger(id)&&id>0;const from=q.get('from'),to=q.get('to');const dateOK=x=>/^\d{4}-\d{2}-\d{2}$/.test(x||'');const s=season();switch(path){case '/api/fixtures':return ['fixtures',{team:529,season:s},180];case '/api/standings':if([140,2].includes(league))return ['standings',{league,season:s},1800];break;case '/api/round':if(leagueIds.includes(league)&&dateOK(from)&&dateOK(to)&&(Date.parse(to)-Date.parse(from))/86400000>=0&&(Date.parse(to)-Date.parse(from))/86400000<=7)return ['fixtures',{league,season:s,from,to,timezone:'Europe/Madrid'},180];break;case '/api/cup':return ['fixtures',{league:143,season:s,team:529},180];case '/api/squad':return ['players/squads',{team:529},3600];case '/api/injuries':if(valid)return ['injuries',{fixture:id,team:529},900];break;case '/api/match':if(valid)return ['fixtures',{id},60];break;case '/api/transfers':return ['transfers',{team:529},3600];}return null}
-import {espn,news,fixtureFeed,officialMatch} from './feeds.js';
+import {espn,news,fixtureFeed,officialMatch,covers} from './feeds.js';
 import {backup} from '../public/verified-data.js';
 import {squadBackup} from '../public/squad-data.js';
 import {enrichSquad,officialPortrait} from './squad-photos.js';
@@ -13,16 +13,17 @@ if(req.method!=='GET')return json({error:'Mètode no permès'},405);
 if(u.pathname==='/api/player-photo'){const n=Number(u.searchParams.get('id'));if(!Number.isInteger(n)||n<1||n>29)return json({error:'Jugador no vàlid'},400);const key=new Request(new URL('/__barca_portrait/'+n,u.origin));const cache=globalThis.caches?.default;try{const hit=cache&&await cache.match(key);if(hit)return hit;const photo=await officialPortrait(n);if(!photo)return json({error:'Retrat no disponible'},404);const out=new Response(null,{status:302,headers:{Location:photo,'Cache-Control':'public,max-age=86400'}});if(cache)ctx.waitUntil(cache.put(key,out.clone()).catch(()=>{}));return out}catch{return json({error:'Retrat no disponible'},404)}}
 if(u.pathname==='/api/status')return json({configured:true,primary:env.FOOTBALL_API_KEY?'API-Football':'ESPN',secondary:'ESPN',premiumConfigured:!!env.FOOTBALL_API_KEY,season:season()});
 const fallback=u.pathname==='/api/squad'?squadBackup():backup(u.pathname,u.searchParams);
-const isNews=['/api/news','/api/rumours'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
+const isNews=['/api/news','/api/rumours','/api/covers'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
 if(!isNews&&!r)return json({error:'Consulta no vàlida'},400);
 const ttl=isNews?900:r[2],q=new URLSearchParams(u.searchParams);q.sort();
-const key=new Request(new URL('/__barca_world_cache_v8'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
+const key=new Request(new URL('/__barca_world_cache_v9'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
 try{const hit=cache&&await cache.match(key);if(hit)return hit}catch{}
 let data,source,partial;
 try{
 if(u.pathname==='/api/squad'){data=[{players:await enrichSquad(async()=>{try{const r=await espn('/api/squad',q,season());return r[0]?.players||[]}catch{return []}})}];source='FC Barcelona · plantilla oficial; Transfermarkt · valors històrics; fotos de fonts originals'}
 else if(['/api/fixtures','/api/cup'].includes(u.pathname)){const feed=await fixtureFeed(season(),backup('/api/fixtures',q)?.data);data=u.pathname==='/api/cup'?feed.data.filter(x=>x.league.id===143):feed.data;source=feed.source;partial=feed.partial}
 else if(u.pathname==='/api/match'&&(fallback||Number(q.get('id'))>=4000000000000)){data=await officialMatch(Number(q.get('id')),season(),backup('/api/fixtures',q)?.data);source='FC Barcelona · calendari oficial / ESPN'}
+else if(u.pathname==='/api/covers'){data=await covers();source='Galeria publicada per Mundo Deportivo'}
 else if(isNews){data=await news(u.pathname.slice(5));source='RSS de mitjans i Google News'}
 else{
 const [endpoint,params]=r;
