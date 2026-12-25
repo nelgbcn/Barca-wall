@@ -50,13 +50,28 @@ function extractCovers(html,link,date){
  const t=m[0],title=attr(t,'data-caption')||attr(t,'alt'),image=imageURL(attr(t,'data-full-src'));if(!image||!/^Portada /i.test(title))continue;const key=title.toLowerCase();if(seen.has(key))continue;seen.add(key);rows.push({title,image,link,date,source:'Mundo Deportivo · galeria de portades'})
  }return rows;
 }
-async function covers(){
- for(let offset=0;offset<4;offset++){const d=new Date(Date.now()-offset*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'});try{
- const index=await pageHTML('https://www.mundodeportivo.com/temas/noticias/'+d,4500),link=galleryLink(index);if(!link)continue;const result=extractCovers(await pageHTML(link,4500),link,d);if(result.length)return result;
- }catch{}}
- throw Error('Cap portada recent disponible a la font original');
+function extractNeoCovers(html,link,date){
+ const rows=[];
+ for(const m of html.matchAll(/<strong[^>]*>\s*(?:La\s+)?(Portada\s+(?:diario\s+)?(?:As|Marca|Sport|Mundo Deportivo))\s*<\/strong>([\s\S]*?)(?=<strong[^>]*>\s*(?:La\s+)?Portada|<\/article>|$)/gi)){
+ const title=clean(m[1]).replace(/\s+diario\s+/i,' ').replace(/portada as/i,'Portada AS').replace(/portada marca/i,'Portada Marca').replace(/portada sport/i,'Portada SPORT').replace(/portada mundo deportivo/i,'Portada Mundo Deportivo');
+ const img=[...m[2].matchAll(/<img\b[^>]*>/gi)].map(x=>imageURL(attr(x[0],'src'))).find(u=>u&&/^https:\/\/www\.neogol\.com\/wp-content\/uploads\//.test(u));
+ if(img&&!rows.some(x=>x.title.toLowerCase()===title.toLowerCase()))rows.push({title,image:img,link,date,source:'Neogol · revista de premsa'});
+ }return rows;
 }
-
+async function dateCovers(date){
+ const weekday=['domingo','lunes','martes','miercoles','jueves','viernes','sabado'][new Date(date+'T12:00:00Z').getUTCDay()];
+ const [y,m,d]=date.split('-'),neo='https://www.neogol.com/portadas-deportivas-'+weekday+'-'+d+'-'+m+'-'+y+'/';
+ const primary=async()=>{const index=await pageHTML('https://www.mundodeportivo.com/temas/noticias/'+date,5000),link=galleryLink(index);if(!link)return [];return extractCovers(await pageHTML(link,5000),link,date)};
+ const secondary=async()=>extractNeoCovers(await pageHTML(neo,5000),neo,date);
+ const rows=await Promise.allSettled([primary(),secondary()]);
+ return rows.find(x=>x.status==='fulfilled'&&x.value.length>=4)?.value||[];
+}
+async function covers(){
+ const dates=[0,1,2,3].map(offset=>new Date(Date.now()-offset*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'}));
+ const results=await Promise.allSettled(dates.map(dateCovers)),best=results.find(x=>x.status==='fulfilled'&&x.value.length>=4);
+ if(best)return best.value;
+ throw Error('Cap portada recent disponible a les fonts originals');
+}
 const feeds=[['https://www.mundodeportivo.com/feed/rss/futbol','Mundo Deportivo'],['https://www.sport.es/es/rss/last-news/news.xml','SPORT'],['https://www.theguardian.com/football/barcelona/rss','The Guardian']];
 async function news(kind){const rumor=kind==='rumours',q=rumor?'("FC Barcelona" OR Barça) (fichajes OR fitxatges OR traspaso OR renovación OR rumores) when:3d':'("FC Barcelona" OR Barça) (fútbol OR futbol OR Champions OR Liga) when:3d';const data=(await all([...feeds.map(([u,n])=>rss(u,n)),rss(google(q),'Google News'),...(rumor?[]:[clubNews()])])).flat(),now=Date.now(),seen=new Set();const sorted=data.filter(x=>(x.official||club.test(x.title)||/theguardian\.com\/football\/barcelona/.test(x.link))&&!otherSport.test(x.title)&&(!rumor||market.test(x.title))&&Date.parse(x.date)<=now+3600000&&now-Date.parse(x.date)<72*3600000).sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));const selected=sorted.sort((a,b)=>Number(!!b.image)-Number(!!a.image)||Date.parse(b.date)-Date.parse(a.date)).filter(x=>{const k=x.title.toLowerCase().replace(/[^a-zà-ÿ0-9 ]/g,'').split(' ').filter(Boolean).slice(0,10).join(' ');if(seen.has(k))return false;seen.add(k);return true}).slice(0,rumor?12:18);const candidates=selected.filter(x=>!x.image&&publisher(x.link)).slice(0,5);const enriched=await Promise.all(candidates.map(preview));const map=new Map(enriched.map(x=>[x.link,x]));return selected.map(x=>({...map.get(x.link)||x,kind:rumor?'Rumor · no confirmat':'Actualitat'})).sort((a,b)=>Number(!!b.image)-Number(!!a.image)||Date.parse(b.date)-Date.parse(a.date))}
 
@@ -107,4 +122,4 @@ async function officialMatch(id,season,saved){
  }catch{}return [found];
 }
 
-export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink};
+export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink,extractNeoCovers};

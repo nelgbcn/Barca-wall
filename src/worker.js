@@ -17,14 +17,14 @@ const fallback=u.pathname==='/api/squad'?squadBackup():backup(u.pathname,u.searc
 const isNews=['/api/news','/api/rumours','/api/covers'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
 if(!isNews&&!r)return json({error:'Consulta no vàlida'},400);
 const ttl=isNews?900:r[2],q=new URLSearchParams(u.searchParams);q.sort();
-const key=new Request(new URL('/__barca_world_cache_v10'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
+const key=new Request(new URL('/__barca_world_cache_v11'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
 try{const hit=cache&&await cache.match(key);if(hit)return hit}catch{}
 let data,source,partial,stale,updatedAt;
 try{
 if(u.pathname==='/api/squad'){data=[{players:await enrichSquad(async()=>{try{const r=await espn('/api/squad',q,season());return r[0]?.players||[]}catch{return []}})}];source='FC Barcelona · plantilla oficial; Transfermarkt · valors històrics; fotos de fonts originals'}
 else if(['/api/fixtures','/api/cup'].includes(u.pathname)){const feed=await fixtureFeed(season(),backup('/api/fixtures',q)?.data);data=u.pathname==='/api/cup'?feed.data.filter(x=>x.league.id===143):feed.data;source=feed.source;partial=feed.partial}
 else if(u.pathname==='/api/match'&&(fallback||Number(q.get('id'))>=4000000000000)){data=await officialMatch(Number(q.get('id')),season(),backup('/api/fixtures',q)?.data);source='FC Barcelona · calendari oficial / ESPN'}
-else if(u.pathname==='/api/covers'){try{data=await covers();source='Galeria publicada per Mundo Deportivo';}catch{data=coverArchive;source='Mundo Deportivo · darrera galeria verificada (24/12/2026); actualització temporalment no disponible';stale=true;updatedAt='2026-12-24T07:21:00+01:00';}}
+else if(u.pathname==='/api/covers'){try{data=await covers();source=data[0]?.source||'Galeria de portades publicada';}catch{data=coverArchive;source='Mundo Deportivo · darrera galeria verificada (24/12/2026); actualització temporalment no disponible';stale=true;updatedAt='2026-12-24T07:21:00+01:00';}}
 else if(isNews){data=await news(u.pathname.slice(5));source='FC Barcelona · notícies oficials i RSS de mitjans'}
 else{
 const [endpoint,params]=r;
