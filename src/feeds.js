@@ -43,33 +43,74 @@ function extractClubNews(html,now=Date.now()){
  }return out;
 }
 async function clubNews(){return extractClubNews(await pageHTML('https://www.fcbarcelona.cat/ca/futbol/primer-equip/noticies'))}
-function galleryLink(html){return [...html.matchAll(/href=["'](https:\/\/www\.mundodeportivo\.com\/vaya-mundo\/[^"'<>]+portadas[^"'<>]+\.html)["']/gi)].map(x=>x[1]).find(u=>/galeria|dct\.html/i.test(u))}
+// Cover pages are editions, not news thumbnails: verify the article date and choose actual gallery slides.
+const md='https://www.mundodeportivo.com';
+function galleryLink(html,date){
+ for(const m of html.matchAll(/<a\b[^>]*>/gi)){
+ const href=attr(m[0],'href');try{const u=new URL(href,md);
+ if(u.origin===md&&/\/vaya-mundo\/\d{8}\/\d+\/[^/]*portadas[^/]*\.html$/i.test(u.pathname)&&(!date||u.pathname.split('/')[2]===date.replaceAll('-',''))&&/galeria|dct\.html/i.test(u.pathname))return u.origin+u.pathname
+ }catch{}
+ }
+}
+function coverTitle(s){
+ const t=clean(s).replace(/^Portada(?:\s+(?:diario|peri[oó]dico|de))?\s+/i,'').trim();
+ if(!t||!/^(Mundo Deportivo|Sport|Marca|As|L['’]Esportiu|L['’][ÉE]quipe|La Gazzetta dello Sport|Corriere dello Sport|Tuttosport|A Bola|O Jogo|Estadio Deportivo|Superdeporte)$/i.test(t))return '';
+ return 'Portada '+(/^(as|sport)$/i.test(t)?t.toUpperCase():t)
+}
+function combineCovers(...sets){
+ const rows=[],titles=new Set(),images=new Set();
+ for(const row of sets.flat()){const title=coverTitle(row.title);if(!title||titles.has(title.toLowerCase())||images.has(row.image))continue;titles.add(title.toLowerCase());images.add(row.image);rows.push({...row,title})}
+ return rows
+}
 function extractCovers(html,link,date){
- const rows=[],seen=new Set();
- for(const m of html.matchAll(/<img\b[^>]*>/gi)){
- const t=m[0],title=attr(t,'data-caption')||attr(t,'alt'),image=imageURL(attr(t,'data-full-src'));if(!image||!/^Portada /i.test(title))continue;const key=title.toLowerCase();if(seen.has(key))continue;seen.add(key);rows.push({title,image,link,date,source:'Mundo Deportivo · galeria de portades'})
- }return rows;
+ const rows=[];
+ for(const m of html.matchAll(/<(?:img|amp-img)\b[^>]*>/gi)){
+ const t=m[0],caption=attr(t,'data-caption'),slide=/\bid\s*=\s*["']?galeria-foto-\d+/i.test(t);
+ // The hero and thumbnail carousel can be labelled incorrectly; they are not slides.
+ if(!caption&&!slide)continue;
+ const title=coverTitle(caption||attr(t,'alt')),image=imageURL(attr(t,'data-full-src')||attr(t,'src'));
+ if(!title||!image||!/^https:\/\/imagenes\d*\.mundodeportivo\.com\//i.test(image))continue;
+ rows.push({title,image,link,date,source:'Mundo Deportivo · galeria de portades'})
+ }
+ return combineCovers(rows)
 }
 function extractNeoCovers(html,link,date){
  const rows=[];
  for(const m of html.matchAll(/<strong[^>]*>\s*(?:La\s+)?(Portada\s+(?:diario\s+)?(?:As|Marca|Sport|Mundo Deportivo))\s*<\/strong>([\s\S]*?)(?=<strong[^>]*>\s*(?:La\s+)?Portada|<\/article>|$)/gi)){
- const title=clean(m[1]).replace(/\s+diario\s+/i,' ').replace(/portada as/i,'Portada AS').replace(/portada marca/i,'Portada Marca').replace(/portada sport/i,'Portada SPORT').replace(/portada mundo deportivo/i,'Portada Mundo Deportivo');
+ const title=coverTitle(m[1]);
  const img=[...m[2].matchAll(/<img\b[^>]*>/gi)].map(x=>imageURL(attr(x[0],'src'))).find(u=>u&&/^https:\/\/www\.neogol\.com\/wp-content\/uploads\//.test(u));
- if(img&&!rows.some(x=>x.title.toLowerCase()===title.toLowerCase()))rows.push({title,image:img,link,date,source:'Neogol · revista de premsa'});
- }return rows;
+ if(img&&title)rows.push({title,image:img,link,date,source:'Neogol · revista de premsa'});
+ }return combineCovers(rows)
 }
-async function dateCovers(date){
+function extractKioskCovers(html){
+ const rows=[];
+ for(const m of html.matchAll(/<figure\b[^>]*>([\s\S]*?)<\/figure>/gi)){
+ const t=m[1],image=imageURL(attr(t.match(/<img\b[^>]*>/i)?.[0]||'','data-original')),a=t.match(/<a\b[^>]*>/i)?.[0]||'';
+ const title=coverTitle('Portada '+itemTag(t,'h3')),date=clean(t.match(/<div[^>]*class=["']txtdt["'][^>]*>([\s\S]*?)<\/div>/i)?.[1]);
+ const link=attr(a,'href');
+ if(!title||!/^https:\/\/cdn\.verportadas\.es\/covers\//.test(image)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!image.includes('-'+date+'-')||!/^https:\/\/www\.verportadas\.es\/portada\//.test(link))continue;
+ rows.push({title,image,link:'https://www.verportadas.es/prensa-deportiva/',date,source:'VerPortadas · revista de premsa'})
+ }
+ return rows
+}
+async function coverHTML(u,ms=8500){
+ const r=await fetch(u,{signal:AbortSignal.timeout(ms),headers:{Accept:'text/html,application/xhtml+xml','Accept-Language':'es-ES,es;q=0.9','User-Agent':'Mozilla/5.0 (compatible; BarcaWorld/1.0; press links)'}});
+ if(!r.ok)throw Error('HTTP '+r.status);return r.text()
+}
+async function dateCovers(date,section='',kiosk=[]){
  const weekday=['domingo','lunes','martes','miercoles','jueves','viernes','sabado'][new Date(date+'T12:00:00Z').getUTCDay()];
  const [y,m,d]=date.split('-'),neo='https://www.neogol.com/portadas-deportivas-'+weekday+'-'+d+'-'+m+'-'+y+'/';
- const primary=async()=>{const index=await pageHTML('https://www.mundodeportivo.com/temas/noticias/'+date,5000),link=galleryLink(index);if(!link)return [];return extractCovers(await pageHTML(link,5000),link,date)};
- const secondary=async()=>extractNeoCovers(await pageHTML(neo,5000),neo,date);
+ const primary=async()=>{let link=galleryLink(section,date);if(!link)link=galleryLink(await coverHTML(md+'/temas/noticias/'+date),date);if(!link)return [];return extractCovers(await coverHTML(link),link,date)};
+ const secondary=async()=>extractNeoCovers(await coverHTML(neo),neo,date);
  const rows=await Promise.allSettled([primary(),secondary()]);
- return rows.find(x=>x.status==='fulfilled'&&x.value.length>=4)?.value||[];
+ return combineCovers(...rows.map(x=>x.status==='fulfilled'?x.value:[]),kiosk.filter(x=>x.date===date));
 }
-async function covers(){
- const dates=[0,1,2,3].map(offset=>new Date(Date.now()-offset*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'}));
- const results=await Promise.allSettled(dates.map(dateCovers)),best=results.find(x=>x.status==='fulfilled'&&x.value.length>=4);
- if(best)return best.value;
+async function covers(now=Date.now()){
+ const dates=[0,1,2,3].map(offset=>new Date(now-offset*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'}));
+ // Fetch the short current section once (it links to recent dated galleries) and a backup kiosk.
+ // Work newest-first rather than opening eight concurrent origin connections.
+ const [section,kiosk]=await Promise.all([coverHTML(md+'/vaya-mundo').catch(()=>''),coverHTML('https://www.verportadas.es/prensa-deportiva/').then(extractKioskCovers).catch(()=>[])]);
+ for(const date of dates){const rows=await dateCovers(date,section,kiosk);if(rows.length)return rows;}
  throw Error('Cap portada recent disponible a les fonts originals');
 }
 const feeds=[['https://www.mundodeportivo.com/feed/rss/futbol','Mundo Deportivo'],['https://www.sport.es/es/rss/last-news/news.xml','SPORT'],['https://www.theguardian.com/football/barcelona/rss','The Guardian']];
@@ -122,4 +163,4 @@ async function officialMatch(id,season,saved){
  }catch{}return [found];
 }
 
-export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink,extractNeoCovers};
+export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink,extractNeoCovers,extractKioskCovers};
