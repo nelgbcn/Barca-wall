@@ -4,6 +4,7 @@ const leagueIds=[140,2,143,556,902,903];
 const season=()=>{const d=new Date();return d.getUTCMonth()<6?d.getUTCFullYear()-1:d.getUTCFullYear()};
 function route(path,q){const league=Number(q.get('league'));const id=Number(q.get('id'));const valid=Number.isSafeInteger(id)&&id>0;const from=q.get('from'),to=q.get('to');const dateOK=x=>/^\d{4}-\d{2}-\d{2}$/.test(x||'');const s=season();switch(path){case '/api/fixtures':return ['fixtures',{team:529,season:s},180];case '/api/standings':if([140,2].includes(league))return ['standings',{league,season:s},1800];break;case '/api/round':if(leagueIds.includes(league)&&dateOK(from)&&dateOK(to)&&(Date.parse(to)-Date.parse(from))/86400000>=0&&(Date.parse(to)-Date.parse(from))/86400000<=7)return ['fixtures',{league,season:s,from,to,timezone:'Europe/Madrid'},180];break;case '/api/cup':return ['fixtures',{league:143,season:s,team:529},180];case '/api/squad':return ['players/squads',{team:529},3600];case '/api/injuries':if(valid)return ['injuries',{fixture:id,team:529},900];break;case '/api/match':if(valid)return ['fixtures',{id},60];break;case '/api/transfers':return ['transfers',{team:529},3600];}return null}
 import {espn,news,fixtureFeed,officialMatch,covers} from './feeds.js';
+import {coverArchive} from './cover-archive.js';
 import {backup} from '../public/verified-data.js';
 import {squadBackup} from '../public/squad-data.js';
 import {enrichSquad,officialPortrait} from './squad-photos.js';
@@ -16,15 +17,15 @@ const fallback=u.pathname==='/api/squad'?squadBackup():backup(u.pathname,u.searc
 const isNews=['/api/news','/api/rumours','/api/covers'].includes(u.pathname),r=isNews?null:route(u.pathname,u.searchParams);
 if(!isNews&&!r)return json({error:'Consulta no vàlida'},400);
 const ttl=isNews?900:r[2],q=new URLSearchParams(u.searchParams);q.sort();
-const key=new Request(new URL('/__barca_world_cache_v9'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
+const key=new Request(new URL('/__barca_world_cache_v10'+u.pathname+'?'+q.toString(),u.origin));const cache=globalThis.caches?.default;
 try{const hit=cache&&await cache.match(key);if(hit)return hit}catch{}
-let data,source,partial;
+let data,source,partial,stale,updatedAt;
 try{
 if(u.pathname==='/api/squad'){data=[{players:await enrichSquad(async()=>{try{const r=await espn('/api/squad',q,season());return r[0]?.players||[]}catch{return []}})}];source='FC Barcelona · plantilla oficial; Transfermarkt · valors històrics; fotos de fonts originals'}
 else if(['/api/fixtures','/api/cup'].includes(u.pathname)){const feed=await fixtureFeed(season(),backup('/api/fixtures',q)?.data);data=u.pathname==='/api/cup'?feed.data.filter(x=>x.league.id===143):feed.data;source=feed.source;partial=feed.partial}
 else if(u.pathname==='/api/match'&&(fallback||Number(q.get('id'))>=4000000000000)){data=await officialMatch(Number(q.get('id')),season(),backup('/api/fixtures',q)?.data);source='FC Barcelona · calendari oficial / ESPN'}
-else if(u.pathname==='/api/covers'){data=await covers();source='Galeria publicada per Mundo Deportivo'}
-else if(isNews){data=await news(u.pathname.slice(5));source='RSS de mitjans i Google News'}
+else if(u.pathname==='/api/covers'){try{data=await covers();source='Galeria publicada per Mundo Deportivo';}catch{data=coverArchive;source='Mundo Deportivo · darrera galeria verificada (24/12/2026); actualització temporalment no disponible';stale=true;updatedAt='2026-12-24T07:21:00+01:00';}}
+else if(isNews){data=await news(u.pathname.slice(5));source='FC Barcelona · notícies oficials i RSS de mitjans'}
 else{
 const [endpoint,params]=r;
 if(env.FOOTBALL_API_KEY&&Number(q.get('id')||0)<1000000000){try{
@@ -33,7 +34,7 @@ const upstream=new URL(endpoint,base);Object.entries(params).forEach(([k,v])=>up
 if(!data||!data.length){data=await espn(u.pathname,q,season());source='ESPN · font pública no oficial'}
 }
 if(fallback&&(!data?.length||(u.pathname==='/api/standings'&&data[0]?.league?.standings?.flat().length!==(Number(q.get('league'))===140?20:36))))return Response.json(fallback,{headers:{'Cache-Control':'public, max-age=60'}});
-const out=Response.json({data,source,partial,updatedAt:new Date().toISOString()},{headers:{'Cache-Control':'public, max-age='+ttl}});
+const out=Response.json({data,source,partial,stale,updatedAt:updatedAt||new Date().toISOString()},{headers:{'Cache-Control':'public, max-age='+ttl}});
 if(cache)ctx.waitUntil(cache.put(key,out.clone()).catch(()=>{}));return out
 }catch(e){if(fallback)return Response.json(fallback,{headers:{'Cache-Control':'public, max-age=60'}});return json({error:e.message||'La font de dades no està disponible. Torna-ho a provar.'},502)}
 }};

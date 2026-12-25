@@ -43,7 +43,7 @@ function extractClubNews(html,now=Date.now()){
  }return out;
 }
 async function clubNews(){return extractClubNews(await pageHTML('https://www.fcbarcelona.cat/ca/futbol/primer-equip/noticies'))}
-function galleryLink(html){return [...html.matchAll(/href="(https:\/\/www\.mundodeportivo\.com\/vaya-mundo\/[^"]+portadas[^"]+galeria[^"]+\.html)"/gi)].map(x=>x[1])[0]}
+function galleryLink(html){return [...html.matchAll(/href=["'](https:\/\/www\.mundodeportivo\.com\/vaya-mundo\/[^"'<>]+portadas[^"'<>]+\.html)["']/gi)].map(x=>x[1]).find(u=>/galeria|dct\.html/i.test(u))}
 function extractCovers(html,link,date){
  const rows=[],seen=new Set();
  for(const m of html.matchAll(/<img\b[^>]*>/gi)){
