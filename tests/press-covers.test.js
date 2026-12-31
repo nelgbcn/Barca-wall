@@ -23,3 +23,16 @@ test('newest edition preferred even if only one published cover is available',as
  globalThis.fetch=async (u)=>{seen.push(u);if(u.endsWith('/prensa-deportiva/'))return new Response(kiosk);return new Response('',{status:404})};
  try{const rows=await covers(Date.parse(date+'T09:00:00Z'));assert.equal(rows.length,1);assert.equal(rows[0].date,date);assert(!seen.some(u=>u.includes('01-01-2030')));}finally{globalThis.fetch=original}
 });
+test('detail page upgrades only exact edition, with a safe thumbnail fallback',async()=>{
+ const original=globalThis.fetch;
+ const fullImage=kioskImage.replace('/th/','/');
+ const detail='<img id="imcover" width="800" height="1085" src="'+fullImage+'">';
+ const cases=[[detail,fullImage],[detail.replace('2030-01-02','2030-01-03'),kioskImage],['<img src="'+fullImage+'">',kioskImage],['',kioskImage]];
+ try{
+  for(const [html,expected] of cases){
+   globalThis.fetch=async u=>u.endsWith('/prensa-deportiva/')?new Response(kiosk):u.endsWith('/portada/sport.html')?new Response(html):new Response('',{status:404});
+   const [row]=await covers(Date.parse(date+'T09:00:00Z'));
+   assert.equal(row.image,expected); assert.equal(row.date,date); assert.equal(row.link,'https://www.verportadas.es/portada/sport.html');
+  }
+ }finally{globalThis.fetch=original}
+});

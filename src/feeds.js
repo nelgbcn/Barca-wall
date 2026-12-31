@@ -89,7 +89,7 @@ function extractKioskCovers(html){
  const title=coverTitle('Portada '+itemTag(t,'h3')),date=clean(t.match(/<div[^>]*class=["']txtdt["'][^>]*>([\s\S]*?)<\/div>/i)?.[1]);
  const link=attr(a,'href');
  if(!title||!/^https:\/\/cdn\.verportadas\.es\/covers\//.test(image)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!image.includes('-'+date+'-')||!/^https:\/\/www\.verportadas\.es\/portada\//.test(link))continue;
- rows.push({title,image,link:'https://www.verportadas.es/prensa-deportiva/',date,source:'VerPortadas · revista de premsa'})
+ rows.push({title,image,link,date,source:'VerPortadas · revista de premsa'})
  }
  return rows
 }
@@ -97,13 +97,30 @@ async function coverHTML(u,ms=8500){
  const r=await fetch(u,{signal:AbortSignal.timeout(ms),headers:{Accept:'text/html,application/xhtml+xml','Accept-Language':'es-ES,es;q=0.9','User-Agent':'Mozilla/5.0 (compatible; BarcaWorld/1.0; press links)'}});
  if(!r.ok)throw Error('HTTP '+r.status);return r.text()
 }
+// Use the original explicitly published on the paper's detail page only if it
+// matches the exact kiosk edition. A page may roll over while being fetched.
+function fullKioskCover(html,row){
+ const t=[...html.matchAll(/<img\b[^>]*>/gi)].map(m=>m[0]).find(t=>attr(t,'id')==='imcover');
+ if(!t)return row;
+ const image=imageURL(attr(t,'src'));
+ if(!/^https:\/\/cdn\.verportadas\.es\/covers\//.test(image)||image!==row.image.replace('/th/','/')||!(Number(attr(t,'width'))>=400))return row;
+ return {...row,image};
+}
 async function dateCovers(date,section='',kiosk=[]){
  const weekday=['domingo','lunes','martes','miercoles','jueves','viernes','sabado'][new Date(date+'T12:00:00Z').getUTCDay()];
  const [y,m,d]=date.split('-'),neo='https://www.neogol.com/portadas-deportivas-'+weekday+'-'+d+'-'+m+'-'+y+'/';
  const primary=async()=>{let link=galleryLink(section,date);if(!link)link=galleryLink(await coverHTML(md+'/temas/noticias/'+date),date);if(!link)return [];return extractCovers(await coverHTML(link),link,date)};
  const secondary=async()=>extractNeoCovers(await coverHTML(neo),neo,date);
  const rows=await Promise.allSettled([primary(),secondary()]);
- return combineCovers(...rows.map(x=>x.status==='fulfilled'?x.value:[]),kiosk.filter(x=>x.date===date));
+ const combined=combineCovers(...rows.map(x=>x.status==='fulfilled'?x.value:[]),kiosk.filter(x=>x.date===date));
+ // Avoid unnecessary extra calls if the gallery already has the paper.
+ const missing=combined.filter(x=>x.source.startsWith('VerPortadas'));
+ const upgraded=new Map();
+ for(let i=0;i<missing.length;i+=4){
+  const results=await Promise.all(missing.slice(i,i+4).map(async row=>{try{return fullKioskCover(await coverHTML(row.link,3500),row)}catch{return row}}));
+  for(const row of results)upgraded.set(row.title,row);
+ }
+ return combined.map(row=>upgraded.get(row.title)||row);
 }
 async function covers(now=Date.now()){
  const dates=[0,1,2,3].map(offset=>new Date(now-offset*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'}));
@@ -163,4 +180,4 @@ async function officialMatch(id,season,saved){
  }catch{}return [found];
 }
 
-export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink,extractNeoCovers,extractKioskCovers};
+export {espn,news,fixtureFeed,officialMatch,mergeFixtures,covers,extractClubNews,extractCovers,galleryLink,extractNeoCovers,extractKioskCovers,fullKioskCover};
