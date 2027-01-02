@@ -159,24 +159,52 @@ async function officialSchedule(which,season){
 // schedule for upcoming dates, and a labelled historical copy only for gaps.
 function mergeFixtures(saved,official,liveRows){
  const rows=[];
- for(const x of saved||[]){if(x.fixture.status.short==='NS'&&Date.parse(x.fixture.date)<Date.now())continue;rows.push({...x,fromBackup:true})}
+ for(const x of saved||[]){if(x.fixture.status.short==='NS'&&Date.parse(x.fixture.date)<Date.now()-3*86400000)continue;rows.push({...x,fromBackup:true})}
  for(const x of official){const i=rows.findIndex(y=>same(x,y));if(i<0){rows.push(x);continue}const y=rows[i];if(x.fixture.status.short==='FT'&&y.fixture.status.short==='FT'&&y.goals.home!=null){rows[i]={...y,officialUrl:x.officialUrl};continue}rows[i]={...x,fixture:{...x.fixture,date:day(x)===day(y)&&!y.fixture.dateOnly?y.fixture.date:x.fixture.date,dateOnly:day(x)===day(y)?y.fixture.dateOnly:x.fixture.dateOnly},league:{...x.league,round:y.league.round}}}
  for(const x of liveRows){const i=rows.findIndex(y=>same(x,y));if(i<0){rows.push(x);continue}const y=rows[i];rows[i]={...x,officialUrl:y.officialUrl||x.officialUrl,fixture:{...x.fixture,venue:{name:x.fixture.venue?.name||y.fixture.venue?.name},...(x.fixture.status.short==='NS'&&y.officialEvent&&day(x)!==day(y)?{date:y.fixture.date,dateOnly:true}:{})},league:{...x.league,round:x.league.round||y.league.round}}}
  return rows.sort((a,b)=>Date.parse(a.fixture.date)-Date.parse(b.fixture.date));
+}
+// The ESPN date-range scoreboard can return HTTP400 even when the single-day
+// endpoint has the exact match. Resolve by the local football date, never guess.
+async function scoreboardDay(l,date){
+ const d=await get(root+comps[l]+'/scoreboard?dates='+date.replaceAll('-','')+'&limit=100');
+ return arr(d.events).map(e=>event(e,l)).filter(x=>x&&(x.teams.home.id===529||x.teams.away.id===529));
+}
+const matchingTeams=(a,b)=>a.league.id===b.league.id&&opponent(a)===opponent(b)&&(a.teams.home.id===529)===(b.teams.home.id===529);
+async function lookupMatch(row){
+ if(!comps[row.league.id])return null;
+ const date=day(row),l=row.league.id;
+ // Prefer the known date. Adjacent dates cover timezone/reschedule discrepancies.
+ for(const offset of [0,-1,1]){
+  const d=new Date(Date.parse(date)+offset*86400000).toISOString().slice(0,10);
+  try{const candidate=(await scoreboardDay(l,d)).find(x=>matchingTeams(x,row));if(candidate)return candidate}catch{}
+ }
+ return null;
 }
 async function fixtureFeed(season,saved){
  const tasks=[officialSchedule('schedule',season),officialSchedule('results',season),...Object.keys(comps).map(l=>schedule(Number(l),season))];
  const [a,b,...rest]=await Promise.allSettled(tasks);const official=[a,b].flatMap(x=>x.status==='fulfilled'?x.value:[]),liveRows=rest.flatMap(x=>x.status==='fulfilled'?x.value:[]);
  if(!official.length&&!liveRows.length)throw Error('Fonts de calendari temporalment no disponibles');
- const data=mergeFixtures(saved,official,liveRows);
+ let data=mergeFixtures(saved,official,liveRows);
+ // A season feed can lag the match-day scoreboard. Enrich only nearby unresolved
+ // fixtures, keeping historical fallback labels and confirmed future dates intact.
+ const today=Date.parse(new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Madrid'}));
+ const recent=data.filter(x=>comps[x.league.id]&&Math.abs(Date.parse(day(x))-today)<=2&&(x.snapshot||x.fromBackup||x.fixture.status.short!=='FT'));
+ const extra=(await Promise.allSettled(recent.map(async x=>(await scoreboardDay(x.league.id,day(x))).find(y=>matchingTeams(y,x))))).flatMap(x=>x.status==='fulfilled'&&x.value?[x.value]:[]);
+ if(extra.length){liveRows.push(...extra);data=mergeFixtures(saved,official,liveRows)}
  return {data,source:['Calendari i resultats FC Barcelona',liveRows.length?'ESPN · marcadors i alineacions':null,data.some(x=>x.fromBackup)?'còpia històrica en partits sense font actual':null].filter((x,i)=>x&&(i!==0||official.length)).join(' · '),partial:!official.length||!liveRows.length};
 }
 async function officialMatch(id,season,saved){
- const found=(await fixtureFeed(season,saved)).data.find(x=>x.fixture.id===id);
+ const data=(await fixtureFeed(season,saved)).data;
+ const found=data.find(x=>x.fixture.id===id||Number(x.officialUrl?.match(/\/matches\/(\d+)\//)?.[1])+4000000000000===id)
+  ||saved?.find(x=>x.fixture.id===id);
  if(!found)throw Error('Fitxa no disponible');
- if(comps[found.league.id])try {
- const l=found.league.id,date=new Date(found.fixture.date);const f=new Date(+date-86400000).toISOString().slice(0,10).replaceAll('-',''),t=new Date(+date+86400000).toISOString().slice(0,10).replaceAll('-','');
- const d=await get(root+comps[l]+'/scoreboard?dates='+f+'-'+t+'&limit=100');const candidate=arr(d.events).map(e=>event(e,l)).find(x=>x&&(x.teams.home.id===529||x.teams.away.id===529)&&same(x,found));if(candidate){const m=await espn('/api/match',new URLSearchParams({id:String(candidate.fixture.id)}),season);return m}
+ try{
+  const candidate=found.fixture.id>=2000000000000&&found.fixture.id<3000000000000?found:await lookupMatch(found);
+  if(candidate){
+   const m=await espn('/api/match',new URLSearchParams({id:String(candidate.fixture.id)}),season);
+   if(m[0]&&matchingTeams(m[0],found))return m.map(x=>({...x,officialUrl:found.officialUrl,fixture:{...x.fixture,venue:{name:x.fixture.venue?.name||found.fixture.venue?.name}},league:{...x.league,round:x.league.round||found.league.round}}));
+  }
  }catch{}return [found];
 }
 
