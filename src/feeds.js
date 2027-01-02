@@ -157,11 +157,13 @@ async function officialSchedule(which,season){
 }
 // Prefer the live score source for finished and ongoing matches, the club's
 // schedule for upcoming dates, and a labelled historical copy only for gaps.
+const meaningfulRound=s=>s&&!/^\d{4}(?:-\d{2,4})?-/i.test(s);
+const betterRound=(live,known)=>meaningfulRound(live)?live:known||live;
 function mergeFixtures(saved,official,liveRows){
  const rows=[];
  for(const x of saved||[]){if(x.fixture.status.short==='NS'&&Date.parse(x.fixture.date)<Date.now()-3*86400000)continue;rows.push({...x,fromBackup:true})}
  for(const x of official){const i=rows.findIndex(y=>same(x,y));if(i<0){rows.push(x);continue}const y=rows[i];if(x.fixture.status.short==='FT'&&y.fixture.status.short==='FT'&&y.goals.home!=null){rows[i]={...y,officialUrl:x.officialUrl};continue}rows[i]={...x,fixture:{...x.fixture,date:day(x)===day(y)&&!y.fixture.dateOnly?y.fixture.date:x.fixture.date,dateOnly:day(x)===day(y)?y.fixture.dateOnly:x.fixture.dateOnly},league:{...x.league,round:y.league.round}}}
- for(const x of liveRows){const i=rows.findIndex(y=>same(x,y));if(i<0){rows.push(x);continue}const y=rows[i];rows[i]={...x,officialUrl:y.officialUrl||x.officialUrl,fixture:{...x.fixture,venue:{name:x.fixture.venue?.name||y.fixture.venue?.name},...(x.fixture.status.short==='NS'&&y.officialEvent&&day(x)!==day(y)?{date:y.fixture.date,dateOnly:true}:{})},league:{...x.league,round:x.league.round||y.league.round}}}
+ for(const x of liveRows){const i=rows.findIndex(y=>same(x,y));if(i<0){rows.push(x);continue}const y=rows[i];rows[i]={...x,officialUrl:y.officialUrl||x.officialUrl,fixture:{...x.fixture,venue:{name:x.fixture.venue?.name||y.fixture.venue?.name},...(x.fixture.status.short==='NS'&&y.officialEvent&&day(x)!==day(y)?{date:y.fixture.date,dateOnly:true}:{})},league:{...x.league,round:betterRound(x.league.round,y.league.round)}}}
  return rows.sort((a,b)=>Date.parse(a.fixture.date)-Date.parse(b.fixture.date));
 }
 // The ESPN date-range scoreboard can return HTTP400 even when the single-day
@@ -203,7 +205,7 @@ async function officialMatch(id,season,saved){
   const candidate=found.fixture.id>=2000000000000&&found.fixture.id<3000000000000?found:await lookupMatch(found);
   if(candidate){
    const m=await espn('/api/match',new URLSearchParams({id:String(candidate.fixture.id)}),season);
-   if(m[0]&&matchingTeams(m[0],found))return m.map(x=>({...x,officialUrl:found.officialUrl,fixture:{...x.fixture,venue:{name:x.fixture.venue?.name||found.fixture.venue?.name}},league:{...x.league,round:x.league.round||found.league.round}}));
+   if(m[0]&&matchingTeams(m[0],found))return m.map(x=>({...x,officialUrl:found.officialUrl,fixture:{...x.fixture,venue:{name:x.fixture.venue?.name||found.fixture.venue?.name}},league:{...x.league,round:betterRound(x.league.round,found.league.round)}}));
   }
  }catch{}return [found];
 }

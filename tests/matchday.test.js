@@ -37,3 +37,8 @@ test('wrong opponent, reversed fixture, or board failure cannot invent a match',
 test('summary unavailable preserves genuine scoreboard without invented XI',async()=>{
  mock({summary:false});const m=await officialMatch(4000000138452,season,[]);assert.equal(m[0].fixture.id,2140401882754);assert.equal(m[0].lineups,undefined);
 });
+test('live calendar preserves known jornada instead of generic provider slug',async()=>{
+ const saved=[{fixture:{id:1900000100,date:date+'T21:00:00+01:00',status:{short:'NS'},venue:{name:'Stage Front Stadium'}},league:{id:140,round:'Jornada 18'},teams:{home:{id:0,name:'Espanyol'},away:{id:529,name:'FC Barcelona'}},goals:{home:null,away:null}}];
+ const prior=structuredClone(event);event.season={slug:'2026-27-laliga'};
+ try{mock();const r=await fixtureFeed(season,saved);assert.equal(r.data[0].league.round,'Jornada 18')}finally{delete event.season}
+});
